@@ -461,3 +461,6 @@ EXCEPTION
     WHEN OTHERS THEN
         RAISE NOTICE 'pg_cron unavailable or insufficient privileges; throttled Edge/RPC cleanup remains active: %', SQLERRM;
 END $$;
+
+-- Reload PostgREST schema cache immediately
+NOTIFY pgrst, 'reload schema';
