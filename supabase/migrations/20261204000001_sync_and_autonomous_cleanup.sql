@@ -43,6 +43,49 @@ CREATE TRIGGER trg_bookings_touch_customer_activity
     FOR EACH ROW
     EXECUTE FUNCTION public.touch_customer_last_activity();
 
+-- Notify Admins immediately when a new booking is created (even before payment settlement)
+CREATE OR REPLACE FUNCTION public.notify_admins_on_new_booking()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_client_name TEXT;
+    v_service_title TEXT;
+BEGIN
+    SELECT full_name INTO v_client_name FROM public.customers WHERE id = NEW.customer_id LIMIT 1;
+    SELECT title INTO v_service_title FROM public.services WHERE id = NEW.service_id LIMIT 1;
+
+    INSERT INTO public.notifications (
+        recipient_id,
+        type,
+        title,
+        message,
+        created_at,
+        read
+    )
+    SELECT
+        p.id,
+        'BOOKING',
+        'New Booking Request: ' || COALESCE(NEW.booking_reference, NEW.id::text),
+        COALESCE(v_client_name, 'Client') || ' requested ' || COALESCE(v_service_title, 'Consultation') || ' on ' || NEW.date || ' at ' || to_char(NEW.start_time, 'HH12:MI AM') || ' (' || NEW.status || ').',
+        now(),
+        FALSE
+    FROM public.profiles p
+    WHERE p.role IN ('SUPER_ADMIN', 'ADMIN')
+    LIMIT 10;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_bookings_notify_admins ON public.bookings;
+CREATE TRIGGER trg_bookings_notify_admins
+    AFTER INSERT ON public.bookings
+    FOR EACH ROW
+    EXECUTE FUNCTION public.notify_admins_on_new_booking();
+
 -- 2. Privacy-Safe Booked Slots RPC (Public site checks occupied slots without PII)
 CREATE OR REPLACE FUNCTION public.get_booked_slots(p_date DATE)
 RETURNS TABLE (

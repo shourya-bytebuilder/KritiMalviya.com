@@ -1789,6 +1789,9 @@ async function initConsultationPage() {
                 slotEl.classList.add("selected");
                 selectedTime = slotLabel;
                 selectedTimeValue = slotVal;
+                if (typeof slot === "object" && slot.duration_minutes) {
+                    selectedDuration = Number(slot.duration_minutes);
+                }
                 if (btnNext2) btnNext2.removeAttribute("disabled");
                 updateSummary();
             });

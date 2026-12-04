@@ -625,65 +625,53 @@
 
             const errJson = await res.json().catch(() => ({}));
             if (res.status === 409 || errJson.code === "SLOT_UNAVAILABLE") {
-                throw new Error("This consultation slot has just been reserved. Please select another time.");
+                const err = new Error("This consultation slot has just been reserved. Please select another time.");
+                err.isUserError = true;
+                throw err;
             }
-            if (errJson.message) {
-                throw new Error(errJson.message);
+            if (res.status === 400 && errJson.message) {
+                const err = new Error(errJson.message);
+                err.isUserError = true;
+                throw err;
             }
+            // 404 (Edge Function not deployed) or 5xx falls through to direct DB RPC
+            throw new Error(errJson.message || `Edge Function HTTP ${res.status}`);
         } catch (fetchErr) {
-            console.warn("[KM Supabase] Edge Function call fallback:", fetchErr.message);
-            try {
-                const rpcRes = await fetch(`${config.url}/rest/v1/rpc/create_consultation_booking`, {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "apikey": config.anonKey
-                    },
-                    body: JSON.stringify({
-                        p_full_name: payload.full_name,
-                        p_email: payload.email,
-                        p_phone: payload.phone,
-                        p_whatsapp: payload.whatsapp || null,
-                        p_country: payload.country || null,
-                        p_preferred_contact: payload.preferred_contact || "Email",
-                        p_service_slug_or_id: payload.service_id || null,
-                        p_consultation_type: payload.consultation_type || "LEGAL",
-                        p_booking_date: payload.booking_date,
-                        p_start_time: payload.start_time,
-                        p_duration_minutes: payload.duration_minutes || 60,
-                        p_mode: payload.mode || "Online Consultation",
-                        p_short_description: payload.short_description || null
-                    })
-                });
+            if (fetchErr && fetchErr.isUserError) throw fetchErr;
 
-                if (rpcRes.ok) {
-                    return await rpcRes.json();
-                }
-                const rpcErr = await rpcRes.json().catch(() => ({}));
-                if (rpcErr.message) throw new Error(rpcErr.message);
-            } catch (rpcErr) {
-                console.warn("[KM Supabase] Sandbox simulation mode active:", rpcErr.message);
-                const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-                const randPart = Math.random().toString(36).substring(2, 6).toUpperCase();
-                const mockRef = `KM-${datePart}-${randPart}`;
-                const mockToken = "token_" + Math.random().toString(36).substring(2, 18);
-                const mockBooking = {
-                    success: true,
-                    booking_id: "bk_" + Date.now(),
-                    booking_reference: mockRef,
-                    service_title: payload.service_title || "Consultation",
-                    date: payload.booking_date,
-                    start_time: payload.start_time,
-                    duration_minutes: payload.duration_minutes || 60,
-                    mode: payload.mode || "Online Consultation",
-                    fee: payload.fee || 1000.00,
-                    currency: "INR",
-                    confirmation_token: mockToken,
-                    simulated: true
-                };
-                sessionStorage.setItem("km_sandbox_booking_" + mockToken, JSON.stringify(mockBooking));
-                return mockBooking;
+            console.warn("[KM Supabase] Edge Function unavailable, calling DB RPC create_consultation_booking:", fetchErr.message);
+            const rpcRes = await fetch(`${config.url}/rest/v1/rpc/create_consultation_booking`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "apikey": config.anonKey
+                },
+                body: JSON.stringify({
+                    p_full_name: payload.full_name,
+                    p_email: payload.email,
+                    p_phone: payload.phone,
+                    p_whatsapp: payload.whatsapp || null,
+                    p_country: payload.country || null,
+                    p_preferred_contact: payload.preferred_contact || "Email",
+                    p_service_slug_or_id: payload.service_id || null,
+                    p_consultation_type: payload.consultation_type || "LEGAL",
+                    p_booking_date: payload.booking_date,
+                    p_start_time: payload.start_time,
+                    p_duration_minutes: payload.duration_minutes || 60,
+                    p_mode: payload.mode || "Online Consultation",
+                    p_short_description: payload.short_description || null
+                })
+            });
+
+            if (rpcRes.ok) {
+                return await rpcRes.json();
             }
+
+            const rpcErr = await rpcRes.json().catch(() => ({}));
+            if (rpcRes.status === 404 || rpcErr.code === "PGRST202") {
+                throw new Error("Database booking function (create_consultation_booking) is not deployed on Supabase yet. Please run the SQL migration in Supabase SQL Editor.");
+            }
+            throw new Error(rpcErr.message || "Could not reserve consultation slot in database.");
         }
     }
 
@@ -789,17 +777,6 @@
             console.warn("[KM Supabase] getConfirmedBooking network issue:", e.message);
         }
 
-        // Check sandbox session store if in simulated testing
-        const stored = sessionStorage.getItem("km_sandbox_booking_" + token);
-        if (stored) {
-            try {
-                const parsed = JSON.parse(stored);
-                return Object.assign({}, parsed, {
-                    booking_status: "CONFIRMED",
-                    payment_status: "PAID"
-                });
-            } catch (e) {}
-        }
         return null;
     }
 
@@ -1083,7 +1060,11 @@
     }
 
     async function getAdminBookings(limit = 50) {
-        return restFetch(`bookings?select=*,customers(*),services(*)&order=created_at.desc&limit=${limit}`);
+        try {
+            return await restFetch(`bookings?select=*,customers(*),services(*)&order=created_at.desc&limit=${limit}`);
+        } catch (e) {
+            return await restFetch(`bookings?select=*&order=created_at.desc&limit=${limit}`);
+        }
     }
 
     async function getAdminCustomerBookings(customerId) {
@@ -1096,7 +1077,11 @@
     }
 
     async function getAdminPayments(limit = 50) {
-        return restFetch(`payments?select=*,bookings(*),customers(*)&order=created_at.desc&limit=${limit}`);
+        try {
+            return await restFetch(`payments?select=*,bookings(*),customers(*)&order=created_at.desc&limit=${limit}`);
+        } catch (e) {
+            return await restFetch(`payments?select=*&order=created_at.desc&limit=${limit}`);
+        }
     }
 
     async function getAdminServices() {

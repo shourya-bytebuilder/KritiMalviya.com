@@ -61,6 +61,7 @@ assert(supabaseJs.includes("if (Array.isArray(data)) return data"), "Public gett
 assert(supabaseJs.includes("adminSaveSiteContent") && supabaseJs.includes("site_content?select=id&section_key=eq."), "adminSaveSiteContent supports upsert (PATCH or POST) for missing keys");
 assert(supabaseJs.includes("cachedAccessToken"), "supabase.js caches Supabase v2 access_token reliably for REST requests");
 assert(supabaseJs.includes("rpc/get_booked_slots"), "getAvailableSlots checks booked intervals via privacy-safe get_booked_slots RPC");
+assert(!supabaseJs.includes("km_sandbox_booking_"), "createBooking never silently fakes bookings in sessionStorage instead of persisting to Supabase");
 
 // -----------------------------------------------------------------------------
 // SUITE 2: PUBLIC SITE SYNC HOOKS (app.js)
@@ -111,6 +112,7 @@ assert(sql.includes("NOT EXISTS (SELECT 1 FROM public.bookings b WHERE b.custome
 assert(sql.includes("status IN ('PENDING_PAYMENT', 'PENDING', 'CANCELLED')") && sql.includes("payment_status, 'PENDING') != 'PAID'"), "Cleanup strictly preserves CONFIRMED, COMPLETED, and PAID records");
 assert(sql.includes("FUNCTION public.get_booked_slots("), "SQL defines privacy-safe get_booked_slots() RPC");
 assert(sql.includes("FUNCTION public.submit_contact_inquiry("), "SQL defines submit_contact_inquiry() RPC with admin notification");
+assert(sql.includes("trg_bookings_notify_admins"), "SQL defines trigger to notify Admins on new bookings");
 
 const cleanupFn = path.join(SUPABASE_DIR, "functions", "cleanup-unused-data", "index.ts");
 assert(fs.existsSync(cleanupFn), "Edge Function cleanup-unused-data/index.ts exists");
