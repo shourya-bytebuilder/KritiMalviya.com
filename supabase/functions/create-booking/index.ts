@@ -176,6 +176,12 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // Trigger throttled 30-day unused user data cleanup opportunistically (non-blocking)
+    supabase.rpc("run_autonomous_cleanup_if_due", {
+      p_interval_hours: 24,
+      p_retention_days: 30
+    }).then(() => {}, () => {});
+
     // Return booking reservation and token
     return new Response(JSON.stringify(data), {
       status: 201,

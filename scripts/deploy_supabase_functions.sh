@@ -26,7 +26,7 @@ echo -e "\n[2/4] Linking to Supabase Project: ${PROJECT_REF}..."
 npx supabase link --project-ref "${PROJECT_REF}"
 
 # 3. Deploy Edge Functions
-FUNCTIONS=("create-booking" "initiate-phonepe-payment" "verify-phonepe-payment")
+FUNCTIONS=("create-booking" "initiate-phonepe-payment" "verify-phonepe-payment" "cleanup-unused-data")
 
 echo -e "\n[3/4] Deploying Edge Functions to Production..."
 for fn in "${FUNCTIONS[@]}"; do

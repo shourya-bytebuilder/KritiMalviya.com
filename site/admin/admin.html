@@ -584,6 +584,7 @@
                             <h2 style="font-family:var(--font-serif); font-size:1.6rem; margin:0;">Working Hours & Blocked Dates</h2>
                         </div>
                         <div style="display:flex; gap:10px;">
+                            <button type="button" class="btn btn-outline btn-sm" onclick="window.KM_ADMIN?.openAvailabilityModal()"><span>+ Add Schedule Window</span></button>
                             <button type="button" class="btn btn-primary btn-sm" onclick="window.KM_ADMIN?.openBlockedDateModal()"><span>+ Block Chamber Date</span></button>
                         </div>
                     </div>
@@ -902,6 +903,20 @@
 
                             <button type="submit" class="btn btn-primary"><span>Save Platform Settings</span></button>
                         </form>
+                    </div>
+
+                    <div class="admin-stat-card" style="max-width:800px; margin-top:24px;">
+                        <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px;">
+                            <div>
+                                <span class="eyebrow" style="margin-bottom:4px; font-size:0.68rem;">AUTONOMOUS DATABASE RETENTION</span>
+                                <h3 style="font-size:1.1rem; margin:0 0 8px 0;">30-Day Unused User Data Auto-Cleanup</h3>
+                                <p class="text-muted" style="font-size:0.84rem; margin:0; max-width:520px; line-height:1.5;">
+                                    Unused/abandoned unpaid bookings, expired payments, inactive clients with no active bookings, old contact inquiries, and resolved logs older than <strong>30 days</strong> are automatically purged daily (confirmed/paid records are preserved).
+                                </p>
+                                <div id="retention-last-run-info" style="font-size:0.8rem; color:var(--text-muted); margin-top:10px;">Checking last autonomous retention run...</div>
+                            </div>
+                            <button type="button" class="btn btn-outline btn-sm" onclick="window.KM_ADMIN?.runUnusedDataCleanup()"><span>Run 30-Day Cleanup Now</span></button>
+                        </div>
                     </div>
                 </div>
 

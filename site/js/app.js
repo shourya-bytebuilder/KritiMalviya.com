@@ -370,16 +370,136 @@ async function startPhonePePayment(bookingRef, confirmationToken) {
 
 async function submitContactForm(formData) {
     console.info("[Contact] Submission received:", formData);
-    if (window.KM_SUPABASE && window.KM_SUPABASE.trackAnalyticsEvent) {
-        window.KM_SUPABASE.trackAnalyticsEvent("contact_submitted", {
-            name: formData.name
-        });
+    if (window.KM_SUPABASE) {
+        if (window.KM_SUPABASE.trackAnalyticsEvent) {
+            window.KM_SUPABASE.trackAnalyticsEvent("contact_submitted", {
+                name: formData.name
+            });
+        }
+        if (window.KM_SUPABASE.submitContactInquiry) {
+            await window.KM_SUPABASE.submitContactInquiry(formData).catch(() => {});
+        }
     }
-    return new Promise((resolve) => {
-        setTimeout(() => {
-            resolve({ success: true, message: "Inquiry received successfully." });
-        }, 1000);
-    });
+    return { success: true, message: "Inquiry received successfully." };
+}
+
+// ==========================================================================
+// 02B. GLOBAL SITE SETTINGS & MAINTENANCE SYNC
+// ==========================================================================
+
+let cachedPublicSettings = null;
+
+function normalizeWhatsAppDigits(raw) {
+    const digits = String(raw || "").replace(/\D/g, "");
+    if (!digits) return "";
+    if (digits.length === 10) return "91" + digits;
+    return digits;
+}
+
+async function applySiteSettingsSync() {
+    if (!window.KM_SUPABASE) return null;
+
+    // Trigger throttled 30-day autonomous retention cleanup (at most once per 24h)
+    if (window.KM_SUPABASE.runAutonomousCleanupIfDue) {
+        window.KM_SUPABASE.runAutonomousCleanupIfDue(24, 30).catch(() => {});
+    }
+
+    try {
+        const settings = await window.KM_SUPABASE.getSiteSettings();
+        if (!settings) return null;
+        cachedPublicSettings = settings;
+        window.KM_SITE_SETTINGS = settings;
+
+        const pageName = document.body?.getAttribute("data-page") || "";
+
+        // Sync Brand & SEO Metadata
+        if (settings.site_name) {
+            document.querySelectorAll(".brand-name, .footer-brand").forEach(el => {
+                if (el.textContent.trim() === "KRITIMALVIYA" && settings.site_name !== "Adv. Kriti Malviya") {
+                    el.textContent = settings.site_name;
+                }
+            });
+        }
+        if (settings.default_seo_title && pageName === "home") {
+            document.title = settings.default_seo_title;
+        }
+        if (settings.default_seo_description && pageName === "home") {
+            const metaDesc = document.querySelector('meta[name="description"]');
+            if (metaDesc) metaDesc.setAttribute("content", settings.default_seo_description);
+        }
+
+        // Maintenance Mode Enforcement on Public Pages
+        if (settings.maintenance_mode === true && !document.getElementById("km-maintenance-overlay")) {
+            const adminPath = pageName === "services" ? "../admin/admin.html" : "admin/admin.html";
+            const overlay = document.createElement("div");
+            overlay.id = "km-maintenance-overlay";
+            overlay.setAttribute("role", "dialog");
+            overlay.setAttribute("aria-modal", "true");
+            overlay.style.cssText = "position:fixed; inset:0; z-index:99999; background:#FAF8F5; display:flex; align-items:center; justify-content:center; padding:32px; text-align:center;";
+            overlay.innerHTML = `
+                <div style="max-width:540px; background:#FFFFFF; border:1px solid rgba(184,155,82,0.35); border-radius:8px; padding:44px 36px; box-shadow:0 24px 48px rgba(0,0,0,0.06);">
+                    <div style="font-size:0.75rem; letter-spacing:0.18em; color:#B89B52; font-weight:600; margin-bottom:12px;">SCHEDULED MAINTENANCE</div>
+                    <h1 style="font-family:var(--font-serif); font-size:2rem; margin:0 0 14px 0; color:#18181B;">${window.KM_SUPABASE.sanitizeHTML(settings.site_name || "Adv. Kriti Malviya Chambers")}</h1>
+                    <p style="color:#52525B; line-height:1.65; margin:0 0 24px 0; font-size:0.95rem;">
+                        Our online portal is temporarily undergoing maintenance to serve you better. For urgent legal or counselling inquiries, please reach us at
+                        <strong>${window.KM_SUPABASE.sanitizeHTML(settings.contact_email || "contact@kritimalviya.com")}</strong>${settings.phone ? ` or <strong>${window.KM_SUPABASE.sanitizeHTML(settings.phone)}</strong>` : ""}.
+                    </p>
+                    <a href="${adminPath}" style="font-size:0.82rem; color:#B89B52; text-decoration:underline;">Chamber Administrator Sign In &rarr;</a>
+                </div>
+            `;
+            document.body.appendChild(overlay);
+            document.body.style.overflow = "hidden";
+        }
+
+        // Feature Toggles Enforcement
+        if (settings.booking_enabled === false && pageName === "consultation") {
+            const container = document.querySelector(".booking-main") || document.querySelector("main");
+            if (container) {
+                container.innerHTML = `
+                    <div style="max-width:640px; margin:60px auto; text-align:center; padding:48px 28px; border:1px dashed var(--border-color); background:var(--off-white); border-radius:6px;">
+                        <span class="eyebrow" style="color:var(--gold);">SCHEDULING NOTICE</span>
+                        <h2 style="font-family:var(--font-serif); font-size:1.8rem; margin:14px 0;">Online Booking Temporarily Paused</h2>
+                        <p class="text-muted" style="line-height:1.6; margin-bottom:24px;">New online consultation bookings are currently paused by the chambers. Please contact our office directly for scheduling assistance.</p>
+                        <a href="contact.html" class="btn btn-primary"><span>Contact Office &rarr;</span></a>
+                    </div>
+                `;
+            }
+        }
+
+        if (settings.payment_enabled === false && pageName === "payment") {
+            const btnPay = document.getElementById("btn-pay");
+            const box = document.getElementById("payment-status-box");
+            if (btnPay) btnPay.setAttribute("disabled", "true");
+            if (box) {
+                box.innerHTML = `<div style="background:var(--cream); padding:16px 20px; border-radius:var(--radius-sm); border:1px solid var(--border-color); font-size:0.9rem;">Online PhonePe payments are currently disabled by the chambers administrator. Please <a href="contact.html" style="color:var(--gold); text-decoration:underline;">contact the office</a> to finalize your appointment.</div>`;
+            }
+        }
+
+        if (settings.blog_enabled === false && pageName === "blog") {
+            const feat = document.getElementById("featured-card");
+            const grid = document.getElementById("blog-grid");
+            if (feat) feat.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:60px 20px; border:1px dashed var(--border-color); background:var(--off-white);"><h3>Articles Section Temporarily Unavailable</h3><p class="text-muted">Please check back shortly.</p></div>`;
+            if (grid) grid.innerHTML = "";
+        }
+
+        if (settings.gallery_enabled === false && pageName === "gallery") {
+            const grid = document.getElementById("gallery-grid");
+            if (grid) grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:60px 20px; border:1px dashed var(--border-color); background:var(--off-white);"><h3>Photo Gallery Temporarily Unavailable</h3><p class="text-muted">Please check back shortly.</p></div>`;
+        }
+
+        // Sync Help Drawer contact coordinates if Admin updated them
+        const helpPhone = document.getElementById("km-help-phone");
+        const helpEmail = document.getElementById("km-help-email");
+        const helpWa = document.getElementById("km-help-whatsapp");
+        if (helpEmail && settings.contact_email) helpEmail.textContent = settings.contact_email;
+        if (helpPhone && settings.phone) helpPhone.textContent = settings.phone;
+        if (helpWa && (settings.whatsapp || settings.phone)) helpWa.textContent = settings.whatsapp || settings.phone;
+
+        return settings;
+    } catch (e) {
+        console.debug("[Settings] Global settings sync skipped:", e.message);
+        return null;
+    }
 }
 
 // ==========================================================================
@@ -431,6 +551,11 @@ document.addEventListener("DOMContentLoaded", () => {
     // Contextual Onboarding & Global Help Drawer
     initGuidedTourSystem();
     initHelpDrawer();
+
+    // Global Supabase Settings Sync (Public Pages)
+    if (!document.querySelector("[data-page='admin']")) {
+        applySiteSettingsSync();
+    }
 });
 
 // ==========================================================================
@@ -731,10 +856,45 @@ async function initHomePage() {
     if (window.KM_SUPABASE) {
         window.KM_SUPABASE.trackAnalyticsEvent("page_view", { page: "home" });
         try {
-            const heroContent = await window.KM_SUPABASE.getSiteContent("homepage_hero");
-            if (heroContent && heroContent.tagline) {
-                const subEl = document.querySelector(".hero-subtitle");
-                if (subEl) subEl.textContent = heroContent.tagline;
+            const [heroContent, aboutContent] = await Promise.all([
+                window.KM_SUPABASE.getSiteContent("homepage_hero"),
+                window.KM_SUPABASE.getSiteContent("homepage_about")
+            ]);
+
+            if (heroContent) {
+                const darkEl = document.querySelector(".hero-title .title-dark");
+                const lightEl = document.querySelector(".hero-title .title-light");
+                const descEl = document.querySelector(".hero-desc") || document.querySelector(".hero-subtitle");
+
+                if (darkEl && heroContent.title_dark) {
+                    const words = String(heroContent.title_dark).trim().split(/\s+/);
+                    if (words.length > 1) {
+                        darkEl.innerHTML = `<span class="title-highlight">${window.KM_SUPABASE.sanitizeHTML(words[0])}</span> ${window.KM_SUPABASE.sanitizeHTML(words.slice(1).join(" "))}`;
+                    } else {
+                        darkEl.textContent = heroContent.title_dark;
+                    }
+                }
+                if (lightEl && heroContent.title_light) {
+                    lightEl.textContent = heroContent.title_light;
+                }
+                const descText = heroContent.description || heroContent.tagline;
+                if (descEl && descText) {
+                    descEl.textContent = descText;
+                }
+            }
+
+            if (aboutContent) {
+                const headEl = document.querySelector("#advocate .ed-huge-title");
+                const paraEls = document.querySelectorAll("#advocate .ed-highlight-box .ed-paragraph");
+                if (headEl && aboutContent.headline) {
+                    headEl.textContent = aboutContent.headline;
+                }
+                if (paraEls[0] && aboutContent.lead) {
+                    paraEls[0].textContent = aboutContent.lead;
+                }
+                if (paraEls[1] && aboutContent.sublead) {
+                    paraEls[1].textContent = aboutContent.sublead;
+                }
             }
         } catch (e) {
             console.debug("[Home] Content sync fallback", e);
@@ -1377,6 +1537,7 @@ async function initConsultationPage() {
 
     if (window.KM_SUPABASE) {
         window.KM_SUPABASE.trackAnalyticsEvent("consultation_view", { page: "consultation" });
+        window.KM_SUPABASE.trackAnalyticsEvent("consultation_started", { page: "consultation" });
     }
 
     // Elements
@@ -1528,6 +1689,8 @@ async function initConsultationPage() {
     let currentCalDate = new Date();
     let selectedDateIso = null;
     let selectedTimeValue = null;
+    let cachedBlockedDates = [];
+    let cachedWeeklySchedule = null;
 
     function renderCalendar(date) {
         if (!calDates || !calMonthEl) return;
@@ -1553,7 +1716,9 @@ async function initConsultationPage() {
             const dayDate = new Date(year, month, d);
             const isPast = dayDate < today;
             const isSunday = dayDate.getDay() === 0;
-            const isBlocked = window.KM_SUPABASE && window.KM_SUPABASE.isDateAvailable ? !window.KM_SUPABASE.isDateAvailable(dayDate) : false;
+            const isBlocked = window.KM_SUPABASE && window.KM_SUPABASE.isDateAvailable
+                ? !window.KM_SUPABASE.isDateAvailable(dayDate, cachedBlockedDates, cachedWeeklySchedule)
+                : false;
             const isDisabled = isPast || isSunday || isBlocked;
 
             const dateBtn = document.createElement("div");
@@ -1566,7 +1731,7 @@ async function initConsultationPage() {
                     dateBtn.classList.add("selected");
                     selectedDate = `${d} ${monthNames[month]} ${year}`;
                     selectedDateIso = `${year}-${(month + 1).toString().padStart(2, '0')}-${d.toString().padStart(2, '0')}`;
-                    renderTimeSlots(dayDate);
+                    renderTimeSlots(dayDate, selectedDateIso);
                     updateSummary();
                 });
             }
@@ -1575,7 +1740,7 @@ async function initConsultationPage() {
         }
     }
 
-    async function renderTimeSlots(dateObj) {
+    async function renderTimeSlots(dateObj, isoDateStr = null) {
         if (!timeGrid) return;
         timeGrid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:16px; font-size:0.85rem; color:var(--text-muted);">Checking slot availability in Indian Standard Time (IST)...</div>`;
         
@@ -1589,9 +1754,9 @@ async function initConsultationPage() {
             { time: "17:30:00", label: "05:30 PM" }
         ];
 
-        if (window.KM_SUPABASE && window.KM_SUPABASE.getAvailableSlots && dateObj) {
+        if (window.KM_SUPABASE && window.KM_SUPABASE.getAvailableSlots && (isoDateStr || dateObj)) {
             try {
-                const dateStr = dateObj.toISOString().slice(0, 10);
+                const dateStr = isoDateStr || `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}-${String(dateObj.getDate()).padStart(2, "0")}`;
                 const dbSlots = await window.KM_SUPABASE.getAvailableSlots(dateStr);
                 if (Array.isArray(dbSlots)) {
                     availableSlots = dbSlots;
@@ -1639,13 +1804,49 @@ async function initConsultationPage() {
     if (calPrev) calPrev.addEventListener("click", () => {
         currentCalDate.setMonth(currentCalDate.getMonth() - 1);
         renderCalendar(currentCalDate);
+
+    // Sync blocked dates & weekly schedule from Supabase and refresh calendar
+    if (window.KM_SUPABASE) {
+        Promise.all([
+            window.KM_SUPABASE.getBlockedDates ? window.KM_SUPABASE.getBlockedDates() : [],
+            window.KM_SUPABASE.getAvailabilitySchedule ? window.KM_SUPABASE.getAvailabilitySchedule() : null
+        ]).then(([blocked, sched]) => {
+            if (Array.isArray(blocked)) cachedBlockedDates = blocked;
+            if (Array.isArray(sched)) cachedWeeklySchedule = sched;
+            renderCalendar(currentCalDate);
+        }).catch(() => {});
+    }
     });
     if (calNext) calNext.addEventListener("click", () => {
         currentCalDate.setMonth(currentCalDate.getMonth() + 1);
         renderCalendar(currentCalDate);
+
+    // Sync blocked dates & weekly schedule from Supabase and refresh calendar
+    if (window.KM_SUPABASE) {
+        Promise.all([
+            window.KM_SUPABASE.getBlockedDates ? window.KM_SUPABASE.getBlockedDates() : [],
+            window.KM_SUPABASE.getAvailabilitySchedule ? window.KM_SUPABASE.getAvailabilitySchedule() : null
+        ]).then(([blocked, sched]) => {
+            if (Array.isArray(blocked)) cachedBlockedDates = blocked;
+            if (Array.isArray(sched)) cachedWeeklySchedule = sched;
+            renderCalendar(currentCalDate);
+        }).catch(() => {});
+    }
     });
 
     renderCalendar(currentCalDate);
+
+    // Sync blocked dates & weekly schedule from Supabase and refresh calendar
+    if (window.KM_SUPABASE) {
+        Promise.all([
+            window.KM_SUPABASE.getBlockedDates ? window.KM_SUPABASE.getBlockedDates() : [],
+            window.KM_SUPABASE.getAvailabilitySchedule ? window.KM_SUPABASE.getAvailabilitySchedule() : null
+        ]).then(([blocked, sched]) => {
+            if (Array.isArray(blocked)) cachedBlockedDates = blocked;
+            if (Array.isArray(sched)) cachedWeeklySchedule = sched;
+            renderCalendar(currentCalDate);
+        }).catch(() => {});
+    }
 
     // Navigation between steps
     window.goToStep = function(stepNum) {
@@ -2029,6 +2230,11 @@ async function initConfirmationPage() {
             if (confMode) confMode.textContent = booking.mode;
             if (confClient) confClient.textContent = booking.client_name;
             if (confAmount) confAmount.textContent = `₹${Number(booking.amount || 1000).toLocaleString("en-IN")}`;
+            if (window.KM_SUPABASE && window.KM_SUPABASE.trackAnalyticsEvent && booking.payment_status === "PAID") {
+                window.KM_SUPABASE.trackAnalyticsEvent("payment_completed", {
+                    booking_reference: booking.booking_reference
+                });
+            }
         } else {
             // Check session fallback for preview / test mode
             const rawConfirmed = sessionStorage.getItem("km_booking_summary");
@@ -2064,9 +2270,47 @@ async function initConfirmationPage() {
 // 13. CONTACT PAGE COMPONENT
 // ==========================================================================
 
-function initContactPage() {
+async function initContactPage() {
     const contactForm = document.getElementById("contact-form");
     const statusBox = document.getElementById("contact-status");
+
+    // Sync Chambers Contact Coordinates from Supabase CMS & Settings
+    if (window.KM_SUPABASE) {
+        Promise.all([
+            window.KM_SUPABASE.getSiteContent ? window.KM_SUPABASE.getSiteContent("contact_information") : null,
+            window.KM_SUPABASE.getSiteSettings ? window.KM_SUPABASE.getSiteSettings() : null
+        ]).then(([contactInfo, settings]) => {
+            const infoItems = document.querySelectorAll(".contact-info-panel .info-item");
+            if (contactInfo) {
+                if (infoItems[0] && contactInfo.chamber) {
+                    const v = infoItems[0].querySelector(".info-value");
+                    if (v) v.textContent = contactInfo.chamber;
+                }
+                if (infoItems[0] && contactInfo.address) {
+                    const s = infoItems[0].querySelector(".info-sub");
+                    if (s) s.textContent = contactInfo.address;
+                }
+                if (infoItems[2] && contactInfo.hours) {
+                    const s = infoItems[2].querySelector(".info-sub");
+                    if (s) s.textContent = contactInfo.hours;
+                }
+            }
+            const emailVal = contactInfo?.email || settings?.contact_email;
+            const phoneVal = contactInfo?.phone || settings?.phone;
+            const panel = document.querySelector(".contact-info-panel");
+            if (panel && (emailVal || phoneVal) && !document.getElementById("contact-coords-dynamic")) {
+                const coordsItem = document.createElement("div");
+                coordsItem.id = "contact-coords-dynamic";
+                coordsItem.className = "info-item";
+                coordsItem.innerHTML = `
+                    <span class="info-label">Direct Office Coordinates</span>
+                    ${emailVal ? `<div class="info-value" style="font-size:1rem;">${window.KM_SUPABASE.sanitizeHTML(emailVal)}</div>` : ""}
+                    ${phoneVal ? `<div class="info-sub">${window.KM_SUPABASE.sanitizeHTML(phoneVal)}</div>` : ""}
+                `;
+                panel.insertBefore(coordsItem, panel.lastElementChild || null);
+            }
+        }).catch(() => {});
+    }
 
     if (!contactForm) return;
 
@@ -2085,7 +2329,8 @@ function initContactPage() {
             message: (document.getElementById("c-message")?.value || "").trim()
         };
 
-        const whatsappNumber = "917694839029";
+        const configuredWa = normalizeWhatsAppDigits(cachedPublicSettings?.whatsapp || window.KM_SITE_SETTINGS?.whatsapp);
+        const whatsappNumber = configuredWa.length >= 10 ? configuredWa : "917694839029";
         const prefilledText = [
             "Hello Adv. Kriti Malviya's Chambers,",
             "",
@@ -2133,7 +2378,7 @@ function initContactPage() {
 // 14. SERVICES PAGES COMPONENT
 // ==========================================================================
 
-function initServicesPage() {
+async function initServicesPage() {
     console.info("[Page] Services page initialized.");
 
     // Inject mobile sticky booking CTA bar if not already in DOM
@@ -2150,6 +2395,67 @@ function initServicesPage() {
             <a href="../consultation.html" class="btn btn-primary btn-sm msb-btn"><span>Book Consultation &rarr;</span></a>
         `;
         document.body.appendChild(stickyBar);
+    }
+
+    // Sync dynamic services from Supabase onto services/legal.html & services/relationship.html
+    if (window.KM_SUPABASE && window.KM_SUPABASE.getServices) {
+        try {
+            const isLegalPage = window.location.pathname.toLowerCase().includes("legal");
+            const allServices = await window.KM_SUPABASE.getServices();
+            if (!Array.isArray(allServices) || allServices.length === 0) return;
+
+            const relevant = allServices.filter(s => isLegalPage ? s.category === "LEGAL" : s.category !== "LEGAL");
+            const container = document.querySelector(".services-section");
+            if (!container || relevant.length === 0) return;
+
+            const cards = Array.from(container.querySelectorAll(".service-feature-card"));
+            const matchedSlugs = new Set();
+
+            cards.forEach(card => {
+                const cardId = (card.id || "").toLowerCase();
+                const cardTitle = (card.querySelector(".sfc-title")?.textContent || "").toLowerCase();
+                const match = relevant.find(s => {
+                    const slug = (s.slug || "").toLowerCase();
+                    const title = (s.title || "").toLowerCase();
+                    return (cardId && (slug.includes(cardId) || cardId.includes(slug.split("-")[0]))) ||
+                           (cardTitle && title && (cardTitle.includes(title) || title.includes(cardTitle.split("&")[0].trim())));
+                });
+                if (match) {
+                    matchedSlugs.add(match.slug || match.id);
+                    const titleEl = card.querySelector(".sfc-title");
+                    if (titleEl && match.title) titleEl.textContent = match.title;
+                    if (match.description) {
+                        const pEl = card.querySelector(".sfc-content p");
+                        if (pEl) pEl.textContent = match.description;
+                    }
+                }
+            });
+
+            // Append any newly added Admin services not matching static cards
+            let nextNum = cards.length + 1;
+            relevant.forEach(s => {
+                const key = s.slug || s.id;
+                if (matchedSlugs.has(key)) return;
+                const extraCard = document.createElement("div");
+                extraCard.className = "service-feature-card";
+                extraCard.id = s.slug || `svc-${nextNum}`;
+                const feeStr = `₹${Number(s.fee || 1000).toLocaleString("en-IN")}`;
+                extraCard.innerHTML = `
+                    <div class="sfc-meta">
+                        <div class="sfc-num">${String(nextNum).padStart(2, "0")}</div>
+                        <h2 class="sfc-title">${window.KM_SUPABASE.sanitizeHTML(s.title)}</h2>
+                        <a href="../consultation.html" class="btn btn-outline btn-sm"><span>Schedule Session (${feeStr})</span></a>
+                    </div>
+                    <div class="sfc-content">
+                        <p>${window.KM_SUPABASE.sanitizeHTML(s.description || `${s.duration_minutes || 60}-minute private consultation session.`)}</p>
+                    </div>
+                `;
+                container.appendChild(extraCard);
+                nextNum++;
+            });
+        } catch (e) {
+            console.debug("[Services] Supabase services sync fallback:", e.message);
+        }
     }
 }
 
@@ -2512,10 +2818,10 @@ function initHelpDrawer() {
                     <div class="km-help-sec-title">Chambers Contact Coordinates</div>
                     <ul class="km-help-list">
                         <li><strong>Jurisdiction & Location:</strong> Bhopal, Madhya Pradesh (High Court of MP & District Courts)</li>
-                        <li><strong>Chamber Address:</strong> Chamber 402, High Court Complex, Sector 1, Bhopal, Madhya Pradesh</li>
-                        <li><strong>Official Email:</strong> advkritimalviya@gmail.com</li>
-                        <li><strong>Telephone:</strong> +91 97705 60777 (Mon–Sat 10:00 AM – 06:30 PM IST)</li>
-                        <li><strong>WhatsApp:</strong> +91 97705 60777</li>
+                        <li><strong>Chamber Address:</strong> <span id="km-help-address">Chamber 402, High Court Complex, Sector 1, Bhopal, Madhya Pradesh</span></li>
+                        <li><strong>Official Email:</strong> <span id="km-help-email">advkritimalviya@gmail.com</span></li>
+                        <li><strong>Telephone:</strong> <span id="km-help-phone">+91 97705 60777</span> (Mon–Sat 10:00 AM – 06:30 PM IST)</li>
+                        <li><strong>WhatsApp:</strong> <span id="km-help-whatsapp">+91 97705 60777</span></li>
                     </ul>
                 </div>
             </div>
@@ -2600,6 +2906,7 @@ async function initAdminPage() {
     const modalEl = document.getElementById("admin-modal");
 
     // Cache current state
+    let currentViewName = "dashboard";
     let currentUser = null;
     let currentProfile = null;
     let currentRole = null;
@@ -2738,6 +3045,11 @@ async function initAdminPage() {
 
         applyRolePermissions();
         await loadDashboardMetrics();
+
+        // Trigger throttled 30-day autonomous retention cleanup if due
+        if (window.KM_SUPABASE.runAutonomousCleanupIfDue) {
+            window.KM_SUPABASE.runAutonomousCleanupIfDue(24, 30).catch(() => {});
+        }
     }
 
     // --- 01. DASHBOARD DATA LOADER ---
@@ -2842,16 +3154,17 @@ async function initAdminPage() {
     async function loadAnalytics() {
         const days = Number(document.getElementById("analytics-date-range")?.value || 30);
         try {
-            const events = await window.KM_SUPABASE.client?.from("analytics_events")
-                ?.select("*")
-                ?.gte("timestamp", new Date(Date.now() - days * 86400000).toISOString())
-                ?.limit(1000);
-
-            const list = events?.data || [];
-            const totalViews = list.length;
-            const uniqueSessions = new Set(list.map(e => e.session_id).filter(Boolean)).size;
-            const bookingStarts = list.filter(e => e.event_name === "consultation_started" || e.event_name === "booking_start").length;
-            const paidConversions = list.filter(e => e.event_name === "payment_completed").length;
+            const list = await window.KM_SUPABASE.getAdminAnalyticsEvents(days);
+            const eventsList = Array.isArray(list) ? list : [];
+            const totalViews = eventsList.length;
+            const uniqueSessions = new Set(eventsList.map(e => e.session_id).filter(Boolean)).size;
+            const bookingStarts = eventsList.filter(e =>
+                e.event_name === "consultation_started" ||
+                e.event_name === "consultation_view" ||
+                e.event_name === "consultation_submitted" ||
+                e.event_name === "booking_start"
+            ).length;
+            const paidConversions = eventsList.filter(e => e.event_name === "payment_completed").length;
 
             document.getElementById("analytics-total-views").textContent = totalViews.toString();
             document.getElementById("analytics-unique-sessions").textContent = uniqueSessions.toString();
@@ -2860,7 +3173,7 @@ async function initAdminPage() {
 
             // Page count breakdown
             const pageMap = {};
-            list.forEach(e => {
+            eventsList.forEach(e => {
                 const path = e.page_path || "/";
                 pageMap[path] = (pageMap[path] || 0) + 1;
             });
@@ -3092,7 +3405,7 @@ async function initAdminPage() {
     // --- 08. SERVICES CATALOG LOADER ---
     async function loadServices() {
         try {
-            currentServices = await window.KM_SUPABASE.getServices();
+            currentServices = await (window.KM_SUPABASE.getAdminServices ? window.KM_SUPABASE.getAdminServices() : window.KM_SUPABASE.getServices());
             const tbody = document.getElementById("services-tbody");
             if (!tbody) return;
             if (!Array.isArray(currentServices) || currentServices.length === 0) {
@@ -3121,24 +3434,32 @@ async function initAdminPage() {
     // --- 09. AVAILABILITY & BLOCKED DATES LOADER ---
     async function loadAvailabilityAndBlockedDates() {
         try {
-            currentAvailability = await window.KM_SUPABASE.getAvailabilitySchedule();
-            currentBlockedDates = await window.KM_SUPABASE.getBlockedDates();
+            currentAvailability = await (window.KM_SUPABASE.getAdminAvailabilitySchedule
+                ? window.KM_SUPABASE.getAdminAvailabilitySchedule()
+                : window.KM_SUPABASE.getAvailabilitySchedule()) || [];
+            currentBlockedDates = await (window.KM_SUPABASE.getAdminBlockedDates
+                ? window.KM_SUPABASE.getAdminBlockedDates()
+                : []) || [];
 
             const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
             const aTbody = document.getElementById("availability-tbody");
             if (aTbody) {
-                aTbody.innerHTML = currentAvailability.map(a => `
-                    <tr>
-                        <td><strong>${dayNames[a.day_of_week] || a.day_of_week}</strong></td>
-                        <td>${a.start_time.slice(0,5)}</td>
-                        <td>${a.end_time.slice(0,5)}</td>
-                        <td>${a.slot_duration} minutes</td>
-                        <td><span class="admin-badge ${a.active ? 'badge-confirmed' : 'badge-failed'}">${a.active ? 'ACTIVE' : 'INACTIVE'}</span></td>
-                        <td>
-                            <button type="button" class="btn btn-outline btn-sm" onclick="window.KM_ADMIN?.openAvailabilityModal('${a.id}')"><span>Configure</span></button>
-                        </td>
-                    </tr>
-                `).join("");
+                if (currentAvailability.length === 0) {
+                    aTbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:24px; color:var(--text-muted);">No weekly schedule windows configured. Click "+ Add Schedule Window".</td></tr>`;
+                } else {
+                    aTbody.innerHTML = currentAvailability.map(a => `
+                        <tr>
+                            <td><strong>${dayNames[a.day_of_week] || a.day_of_week}</strong></td>
+                            <td>${String(a.start_time || "").slice(0,5)}</td>
+                            <td>${String(a.end_time || "").slice(0,5)}</td>
+                            <td>${a.slot_duration} minutes</td>
+                            <td><span class="admin-badge ${a.active ? 'badge-confirmed' : 'badge-failed'}">${a.active ? 'ACTIVE' : 'INACTIVE'}</span></td>
+                            <td>
+                                <button type="button" class="btn btn-outline btn-sm" onclick="window.KM_ADMIN?.openAvailabilityModal('${a.id}')"><span>Configure</span></button>
+                            </td>
+                        </tr>
+                    `).join("");
+                }
             }
 
             const bTbody = document.getElementById("blocked-dates-tbody");
@@ -3150,7 +3471,7 @@ async function initAdminPage() {
                         <tr>
                             <td><strong>${b.blocked_date}</strong></td>
                             <td>${b.reason || "Court Vacation / Chambers Holiday"}</td>
-                            <td style="font-size:0.78rem; color:var(--text-muted);">${new Date(b.created_at).toLocaleDateString("en-IN")}</td>
+                            <td style="font-size:0.78rem; color:var(--text-muted);">${b.created_at ? new Date(b.created_at).toLocaleDateString("en-IN") : "—"}</td>
                             <td>
                                 <button type="button" class="btn btn-outline btn-sm" style="color:#D32F2F;" onclick="window.KM_ADMIN?.deleteBlockedDate('${b.id}', '${b.blocked_date}')"><span>Remove</span></button>
                             </td>
@@ -3210,7 +3531,7 @@ async function initAdminPage() {
     // --- 11. GALLERY CMS LOADER ---
     async function loadGallery() {
         try {
-            currentGallery = await window.KM_SUPABASE.getGalleryItems();
+            currentGallery = await (window.KM_SUPABASE.getAdminGalleryItems ? window.KM_SUPABASE.getAdminGalleryItems() : window.KM_SUPABASE.getGalleryItems());
             const tbody = document.getElementById("gallery-tbody");
             if (!tbody) return;
             if (!Array.isArray(currentGallery) || currentGallery.length === 0) {
@@ -3241,7 +3562,7 @@ async function initAdminPage() {
     // --- 12. ACHIEVEMENTS CMS LOADER ---
     async function loadAchievements() {
         try {
-            currentAchievements = await window.KM_SUPABASE.getAchievements();
+            currentAchievements = await (window.KM_SUPABASE.getAdminAchievements ? window.KM_SUPABASE.getAdminAchievements() : window.KM_SUPABASE.getAchievements());
             const tbody = document.getElementById("achievements-tbody");
             if (!tbody) return;
             if (!Array.isArray(currentAchievements) || currentAchievements.length === 0) {
@@ -3274,7 +3595,7 @@ async function initAdminPage() {
     // --- 13. VLOG CMS LOADER ---
     async function loadVideos() {
         try {
-            currentVideos = await window.KM_SUPABASE.getVideos();
+            currentVideos = await (window.KM_SUPABASE.getAdminVideos ? window.KM_SUPABASE.getAdminVideos() : window.KM_SUPABASE.getVideos());
             const tbody = document.getElementById("videos-tbody");
             if (!tbody) return;
             if (!Array.isArray(currentVideos) || currentVideos.length === 0) {
@@ -3303,9 +3624,10 @@ async function initAdminPage() {
     // --- 14. BLOG & ARTICLES CMS LOADER ---
     async function loadBlogPosts() {
         try {
-            // Load both drafts and published posts
-            const res = await window.KM_SUPABASE.client?.from("blog_posts")?.select("*")?.order("created_at", { ascending: false });
-            currentBlogs = res?.data || await window.KM_SUPABASE.getBlogPosts(50);
+            // Load both drafts and published posts via authenticated REST helper
+            currentBlogs = await (window.KM_SUPABASE.getAdminBlogPosts
+                ? window.KM_SUPABASE.getAdminBlogPosts(100)
+                : window.KM_SUPABASE.getBlogPosts({ limit: 50 }));
             const tbody = document.getElementById("blog-tbody");
             if (!tbody) return;
             if (!Array.isArray(currentBlogs) || currentBlogs.length === 0) {
@@ -3361,6 +3683,19 @@ async function initAdminPage() {
                 if (blogEl) blogEl.checked = currentSettings.blog_enabled !== false;
                 if (galEl) galEl.checked = currentSettings.gallery_enabled !== false;
                 if (mainEl) mainEl.checked = currentSettings.maintenance_mode === true;
+            }
+
+            const retInfoEl = document.getElementById("retention-last-run-info");
+            if (retInfoEl && window.KM_SUPABASE.getMaintenanceState) {
+                const state = await window.KM_SUPABASE.getMaintenanceState();
+                if (state && state.last_run_at) {
+                    const when = new Date(state.last_run_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+                    const r = state.last_result || {};
+                    const total = (r.deleted_bookings || 0) + (r.deleted_payments || 0) + (r.deleted_customers || 0) + (r.deleted_inquiries || 0) + (r.deleted_analytics || 0) + (r.deleted_errors || 0) + (r.deleted_notifications || 0);
+                    retInfoEl.textContent = `Last autonomous run: ${when} IST · Purged ${total} stale record(s).`;
+                } else {
+                    retInfoEl.textContent = "Scheduled daily (30-day retention active). No manual purge recorded yet.";
+                }
             }
         } catch (e) {
             console.error("[Admin] Settings load error:", e);
@@ -3454,6 +3789,7 @@ async function initAdminPage() {
 
     // --- TAB SWITCHER DISPATCHER ---
     function navigateView(viewName) {
+        currentViewName = viewName;
         navItems.forEach(i => {
             const match = i.getAttribute("data-view") === viewName;
             i.classList.toggle("active", match);
@@ -3613,7 +3949,7 @@ async function initAdminPage() {
         drawerOverlay.classList.add("active");
     }
 
-    function openCustomerDrawer(customerId) {
+    async function openCustomerDrawer(customerId) {
         const c = currentCustomers.find(x => x.id === customerId);
         if (!c || !drawerOverlay) return;
 
@@ -3625,7 +3961,15 @@ async function initAdminPage() {
         if (idEl) idEl.textContent = `CLIENT-${c.id.slice(0, 8)}`;
         if (titleEl) titleEl.textContent = c.full_name;
 
-        const clientBookings = currentBookings.filter(b => b.customer_id === c.id);
+        let clientBookings = currentBookings.filter(b => b.customer_id === c.id);
+        if (window.KM_SUPABASE.getAdminCustomerBookings) {
+            try {
+                const dbClientBookings = await window.KM_SUPABASE.getAdminCustomerBookings(c.id);
+                if (Array.isArray(dbClientBookings)) {
+                    clientBookings = dbClientBookings;
+                }
+            } catch (e) {}
+        }
 
         if (detailsArea) {
             detailsArea.innerHTML = `
@@ -3721,6 +4065,63 @@ async function initAdminPage() {
             });
             showToast("Service saved successfully.", "success");
             await loadServices();
+        });
+    }
+
+    function openAvailabilityModal(availId) {
+        const a = availId ? currentAvailability.find(x => x.id === availId) : null;
+        const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        const html = `
+            <div class="form-group" style="margin-bottom:14px;">
+                <label class="form-label">Day of Week</label>
+                <select id="m-avail-day" class="form-control">
+                    ${dayNames.map((name, idx) => `<option value="${idx}" ${(a ? a.day_of_week === idx : idx === 1) ? 'selected' : ''}>${name}</option>`).join("")}
+                </select>
+            </div>
+            <div class="form-grid" style="margin-bottom:14px;">
+                <div class="form-group">
+                    <label class="form-label">Start Time (IST)</label>
+                    <input type="time" id="m-avail-start" class="form-control" value="${a ? String(a.start_time).slice(0,5) : '10:00'}" required>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">End Time (IST)</label>
+                    <input type="time" id="m-avail-end" class="form-control" value="${a ? String(a.end_time).slice(0,5) : '18:30'}" required>
+                </div>
+            </div>
+            <div class="form-group" style="margin-bottom:14px;">
+                <label class="form-label">Slot Duration (Minutes)</label>
+                <select id="m-avail-dur" class="form-control">
+                    <option value="30" ${a?.slot_duration === 30 ? 'selected' : ''}>30 Minutes</option>
+                    <option value="60" ${!a || a.slot_duration === 60 ? 'selected' : ''}>60 Minutes</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label style="display:flex; align-items:center; gap:8px; font-size:0.86rem; cursor:pointer;">
+                    <input type="checkbox" id="m-avail-active" ${!a || a.active ? 'checked' : ''}> Schedule Window Active
+                </label>
+            </div>
+        `;
+
+        openModal(a ? "Configure Working Hours" : "Add Schedule Window", html, async () => {
+            const day_of_week = Number(document.getElementById("m-avail-day")?.value);
+            const startRaw = document.getElementById("m-avail-start")?.value || "10:00";
+            const endRaw = document.getElementById("m-avail-end")?.value || "18:30";
+            const slot_duration = Number(document.getElementById("m-avail-dur")?.value) || 60;
+            const active = document.getElementById("m-avail-active")?.checked !== false;
+
+            const start_time = startRaw.length === 5 ? `${startRaw}:00` : startRaw;
+            const end_time = endRaw.length === 5 ? `${endRaw}:00` : endRaw;
+
+            await window.KM_SUPABASE.adminSaveAvailability({
+                id: a?.id,
+                day_of_week,
+                start_time,
+                end_time,
+                slot_duration,
+                active
+            });
+            showToast("Availability schedule saved.", "success");
+            await loadAvailabilityAndBlockedDates();
         });
     }
 
@@ -4149,7 +4550,7 @@ async function initAdminPage() {
     async function saveSettings(e) {
         e.preventDefault();
         try {
-            await window.KM_SUPABASE.adminSaveSiteSettings({
+            const saved = await window.KM_SUPABASE.adminSaveSiteSettings({
                 id: currentSettings?.id,
                 site_name: document.getElementById("settings-site-name")?.value,
                 contact_email: document.getElementById("settings-email")?.value,
@@ -4161,9 +4562,23 @@ async function initAdminPage() {
                 gallery_enabled: document.getElementById("settings-gallery-enabled")?.checked,
                 maintenance_mode: document.getElementById("settings-maintenance-mode")?.checked
             });
-            showToast("Platform settings saved successfully.", "success");
+            if (saved) currentSettings = saved;
+            showToast("Platform settings saved & synced to live site.", "success");
         } catch (err) {
             showToast(err.message, "error");
+        }
+    }
+
+    async function runUnusedDataCleanup() {
+        showToast("Running 30-day unused user data cleanup...", "info");
+        try {
+            const res = await window.KM_SUPABASE.adminRunUnusedDataCleanup(30);
+            const total = (res?.deleted_bookings || 0) + (res?.deleted_payments || 0) + (res?.deleted_customers || 0) + (res?.deleted_inquiries || 0) + (res?.deleted_analytics || 0) + (res?.deleted_errors || 0) + (res?.deleted_notifications || 0);
+            showToast(`30-day retention cleanup complete: removed ${total} unused record(s).`, "success");
+            await loadSettings();
+            await loadDashboardMetrics();
+        } catch (err) {
+            showToast(err.message || "Cleanup failed", "error");
         }
     }
 
@@ -4381,11 +4796,12 @@ async function initAdminPage() {
     // Expose global window.KM_ADMIN methods for inline events
     window.KM_ADMIN = {
         navigateView,
-        refreshCurrentView: () => loadDashboardMetrics(),
+        refreshCurrentView: () => navigateView(currentViewName || "dashboard"),
         triggerExport,
         openBookingDrawer,
         openCustomerDrawer,
         openServiceModal,
+        openAvailabilityModal,
         openBlockedDateModal,
         openGalleryModal,
         openAchievementModal,
@@ -4397,6 +4813,7 @@ async function initAdminPage() {
         saveAboutContent,
         saveContactContent,
         saveSettings,
+        runUnusedDataCleanup,
         mutateBookingStatus,
         reconcilePaymentRecord,
         deleteBlockedDate,

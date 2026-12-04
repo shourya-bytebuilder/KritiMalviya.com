@@ -25,7 +25,7 @@ Write-Host "`n[2/4] Linking to Supabase Project: $ProjectRef..." -ForegroundColo
 npx supabase link --project-ref $ProjectRef
 
 # 3. Deploy Edge Functions
-$functions = @("create-booking", "initiate-phonepe-payment", "verify-phonepe-payment")
+$functions = @("create-booking", "initiate-phonepe-payment", "verify-phonepe-payment", "cleanup-unused-data")
 
 Write-Host "`n[3/4] Deploying Edge Functions to Production..." -ForegroundColor Yellow
 foreach ($fn in $functions) {

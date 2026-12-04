@@ -26,6 +26,7 @@
 
     // Initialize official Supabase JS SDK client if loaded via CDN
     let supabaseClient = null;
+    let cachedAccessToken = null;
     if (typeof window.supabase !== "undefined" && typeof window.supabase.createClient === "function") {
         try {
             supabaseClient = window.supabase.createClient(config.url, config.anonKey, {
@@ -93,13 +94,11 @@
     }
 
     function getAuthToken() {
+        if (cachedAccessToken) return cachedAccessToken;
         if (supabaseClient) {
-            // Check in-memory session if available
             try {
-                if (typeof supabaseClient.auth?.getSession === "function") {
-                    // Handled asynchronously in auth methods, check cached session property
-                    const s = supabaseClient.auth.session;
-                    if (s && s.access_token) return s.access_token;
+                if (supabaseClient.auth?.session?.access_token) {
+                    return supabaseClient.auth.session.access_token;
                 }
             } catch (e) {}
         }
@@ -115,7 +114,8 @@
                 const key = window.localStorage.key(i);
                 if (key && (key.startsWith("sb-") && key.endsWith("-auth-token"))) {
                     const parsed = JSON.parse(window.localStorage.getItem(key));
-                    if (parsed && parsed.access_token) return parsed.access_token;
+                    const token = parsed?.access_token || parsed?.currentSession?.access_token;
+                    if (token) return token;
                 }
             }
         } catch (e) {
@@ -336,7 +336,7 @@
                 query += `&category=eq.${encodeURIComponent(category.toUpperCase())}`;
             }
             const data = await restFetch(query);
-            if (data && data.length > 0) return data;
+            if (Array.isArray(data)) return data;
         } catch (e) {
             console.warn("[KM Supabase] Falling back to default services:", e.message);
         }
@@ -353,7 +353,7 @@
                 query += `&category=eq.${encodeURIComponent(category)}`;
             }
             const data = await restFetch(query);
-            if (data && data.length > 0) {
+            if (Array.isArray(data)) {
                 return data.map(item => Object.assign({}, item, {
                     image_url: resolveGoogleDriveImageUrl(item.image_url) || item.image_url
                 }));
@@ -370,7 +370,7 @@
     async function getAchievements() {
         try {
             const data = await restFetch("achievements?select=*&visible=eq.true&order=sort_order.asc");
-            if (data && data.length > 0) {
+            if (Array.isArray(data)) {
                 return data.map(item => Object.assign({}, item, {
                     image_url: item.image_url ? (resolveGoogleDriveImageUrl(item.image_url) || item.image_url) : null
                 }));
@@ -391,7 +391,7 @@
                 query += `&category=eq.${encodeURIComponent(category)}`;
             }
             const data = await restFetch(query);
-            if (data && data.length > 0) return data;
+            if (Array.isArray(data)) return data;
         } catch (e) {
             console.warn("[KM Supabase] Falling back to default videos.");
         }
@@ -411,7 +411,7 @@
                 query += `&limit=${parseInt(options.limit, 10)}`;
             }
             const data = await restFetch(query);
-            if (data && data.length > 0) {
+            if (Array.isArray(data)) {
                 return data.map(item => Object.assign({}, item, {
                     image_url: item.image_url ? (resolveGoogleDriveImageUrl(item.image_url) || item.image_url) : null
                 }));
@@ -449,7 +449,7 @@
     async function getAvailabilitySchedule() {
         try {
             const data = await restFetch("availability?select=*&active=eq.true&order=day_of_week.asc,start_time.asc");
-            if (data && data.length > 0) return data;
+            if (Array.isArray(data)) return data;
         } catch (e) {
             console.warn("[KM Supabase] Using fallback schedule.");
         }
@@ -457,18 +457,40 @@
     }
 
     /**
-     * Retrieve blocked dates
+     * Retrieve blocked dates (array of YYYY-MM-DD strings)
      */
     async function getBlockedDates() {
         try {
             const data = await restFetch("blocked_dates?select=blocked_date,reason");
-            if (data && data.length > 0) {
+            if (Array.isArray(data)) {
                 return data.map(item => item.blocked_date);
             }
         } catch (e) {
             console.warn("[KM Supabase] Could not retrieve blocked dates.");
         }
         return [];
+    }
+
+    /**
+     * Retrieve occupied time intervals for a specific date (privacy-safe)
+     */
+    async function getBookedSlots(dateString) {
+        if (!dateString) return [];
+        try {
+            const data = await restFetch("rpc/get_booked_slots", {
+                method: "POST",
+                body: { p_date: dateString }
+            });
+            return Array.isArray(data) ? data : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function timeStringToMinutes(timeStr) {
+        if (!timeStr) return 0;
+        const [h, m] = String(timeStr).split(":").map(Number);
+        return (h || 0) * 60 + (m || 0);
     }
 
     /**
@@ -490,10 +512,10 @@
         // Get normal weekly availability
         const schedule = await getAvailabilitySchedule();
         let dayWindows = [];
-        if (schedule && schedule.length > 0) {
+        if (Array.isArray(schedule)) {
             dayWindows = schedule.filter(s => s.day_of_week === dayOfWeek);
         } else {
-            // Default: Monday (1) to Saturday (6) from 10:00 to 18:30
+            // Fallback when offline: Monday (1) to Saturday (6)
             if (dayOfWeek >= 1 && dayOfWeek <= 6) {
                 dayWindows = [{
                     start_time: "10:00:00",
@@ -508,29 +530,42 @@
             return []; // Chamber is closed on this day
         }
 
-        // Generate discrete slots (60 mins duration with 15 mins gap each)
+        // Fetch already-booked intervals from PostgreSQL to prevent showing taken slots
+        const bookedIntervals = await getBookedSlots(dateString);
+
+        // Generate discrete slots honoring Admin-configured window & duration
         const slots = [];
-        dayWindows.forEach(window => {
-            const [startHour, startMin] = window.start_time.split(":").map(Number);
-            const [endHour, endMin] = window.end_time.split(":").map(Number);
-            const duration = 60; // 60 minutes duration
-            const gap = window.slot_gap !== undefined ? window.slot_gap : 15; // 15 minutes gap between each consultation
+        dayWindows.forEach(win => {
+            const [startHour, startMin] = win.start_time.split(":").map(Number);
+            const [endHour, endMin] = win.end_time.split(":").map(Number);
+            const duration = Number(win.slot_duration) > 0 ? Number(win.slot_duration) : 60;
+            const gap = win.slot_gap !== undefined ? Number(win.slot_gap) : 15;
 
             let currentMinutes = startHour * 60 + startMin;
             const endMinutes = endHour * 60 + endMin;
 
             while (currentMinutes + duration <= endMinutes) {
-                const hour = Math.floor(currentMinutes / 60);
-                const min = currentMinutes % 60;
-                const ampm = hour >= 12 ? "PM" : "AM";
-                const displayHour = hour % 12 || 12;
-                const displayMin = min < 10 ? "0" + min : min;
-                const label = `${displayHour}:${displayMin} ${ampm}`;
-
-                slots.push({
-                    time: `${hour < 10 ? "0" + hour : hour}:${displayMin}:00`,
-                    label: label
+                const slotEndMinutes = currentMinutes + duration;
+                const overlapsBooked = bookedIntervals.some(b => {
+                    const bStart = timeStringToMinutes(b.start_time);
+                    const bEnd = timeStringToMinutes(b.end_time);
+                    return currentMinutes < bEnd && slotEndMinutes > bStart;
                 });
+
+                if (!overlapsBooked) {
+                    const hour = Math.floor(currentMinutes / 60);
+                    const min = currentMinutes % 60;
+                    const ampm = hour >= 12 ? "PM" : "AM";
+                    const displayHour = hour % 12 || 12;
+                    const displayMin = min < 10 ? "0" + min : min;
+                    const label = `${displayHour}:${displayMin} ${ampm}`;
+
+                    slots.push({
+                        time: `${hour < 10 ? "0" + hour : hour}:${displayMin}:00`,
+                        label: label,
+                        duration_minutes: duration
+                    });
+                }
 
                 currentMinutes += (duration + gap);
             }
@@ -540,14 +575,28 @@
     }
 
     /**
-     * Check if a given date is available (non-past, non-Sunday)
+     * Check if a given date is available (non-past, non-Sunday, non-blocked, open schedule)
      */
-    function isDateAvailable(dateObj) {
+    function isDateAvailable(dateObj, blockedDatesList = [], scheduleList = null) {
         if (!dateObj || !(dateObj instanceof Date)) return false;
         const today = new Date();
         today.setHours(0, 0, 0, 0);
         if (dateObj < today) return false;
-        if (dateObj.getDay() === 0) return false; // Sunday is closed
+        const dow = dateObj.getDay();
+        if (dow === 0) return false; // Sunday is closed
+
+        const y = dateObj.getFullYear();
+        const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+        const d = String(dateObj.getDate()).padStart(2, "0");
+        const isoDate = `${y}-${m}-${d}`;
+
+        if (Array.isArray(blockedDatesList) && blockedDatesList.includes(isoDate)) {
+            return false;
+        }
+        if (Array.isArray(scheduleList) && scheduleList.length > 0) {
+            const hasWindow = scheduleList.some(s => s.day_of_week === dow && s.active !== false);
+            if (!hasWindow) return false;
+        }
         return true;
     }
 
@@ -811,6 +860,46 @@
         }
     }
 
+    /**
+     * Submit Contact Office inquiry (creates Admin notification + stores inquiry)
+     */
+    async function submitContactInquiry(formData) {
+        if (!formData || !formData.name || !formData.email || !formData.message) {
+            return { success: false };
+        }
+        try {
+            return await restFetch("rpc/submit_contact_inquiry", {
+                method: "POST",
+                body: {
+                    p_name: formData.name,
+                    p_email: formData.email,
+                    p_phone: formData.phone || null,
+                    p_message: formData.message
+                }
+            });
+        } catch (e) {
+            console.warn("[KM Supabase] submitContactInquiry RPC fallback:", e.message);
+            return { success: false, message: e.message };
+        }
+    }
+
+    /**
+     * Fire-and-forget throttled 30-day unused user data cleanup (at most once per 24h)
+     */
+    async function runAutonomousCleanupIfDue(intervalHours = 24, retentionDays = 30) {
+        try {
+            return await restFetch("rpc/run_autonomous_cleanup_if_due", {
+                method: "POST",
+                body: {
+                    p_interval_hours: intervalHours,
+                    p_retention_days: retentionDays
+                }
+            });
+        } catch (e) {
+            return { success: false, skipped: true };
+        }
+    }
+
     // 08. SUPABASE AUTH & ADMIN MANAGEMENT
     // ==========================================================================
 
@@ -826,6 +915,9 @@
                 password: password
             });
             if (error) throw error;
+            if (data?.session?.access_token) {
+                cachedAccessToken = data.session.access_token;
+            }
             return data;
         } else {
             // Standalone REST fallback via Supabase GoTrue endpoint
@@ -839,6 +931,9 @@
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error_description || data.msg || "Authentication failed");
+            if (data?.access_token) {
+                cachedAccessToken = data.access_token;
+            }
             
             // Store session
             try {
@@ -852,6 +947,7 @@
      * Terminate administrator session
      */
     async function signOutAdmin() {
+        cachedAccessToken = null;
         if (supabaseClient) {
             await supabaseClient.auth.signOut().catch(() => {});
         }
@@ -873,13 +969,19 @@
     async function getAdminSession() {
         if (supabaseClient) {
             const { data } = await supabaseClient.auth.getSession().catch(() => ({ data: { session: null } }));
-            if (data && data.session) return data.session;
+            if (data && data.session) {
+                if (data.session.access_token) cachedAccessToken = data.session.access_token;
+                return data.session;
+            }
         }
         try {
             const raw = window.localStorage.getItem("km_admin_auth");
             if (raw) {
                 const parsed = JSON.parse(raw);
-                if (parsed.access_token) return parsed;
+                if (parsed.access_token) {
+                    cachedAccessToken = parsed.access_token;
+                    return parsed;
+                }
             }
         } catch (e) {}
         return null;
@@ -935,6 +1037,8 @@
     async function getAdminDashboardSummary() {
         const results = {
             bookingsCount: 0,
+            totalBookingsCount: 0,
+            pendingCount: 0,
             customersCount: 0,
             paymentsCount: 0,
             revenueTotal: 0,
@@ -946,13 +1050,13 @@
 
         try {
             const [b, c, p, blogs, gal, v, errs] = await Promise.allSettled([
-                restFetch("bookings?select=count", { prefer: "count=exact" }),
-                restFetch("customers?select=count", { prefer: "count=exact" }),
+                restFetch("bookings?select=id,status", {}),
+                restFetch("customers?select=id", {}),
                 restFetch("payments?select=amount,status", {}),
-                restFetch("blog_posts?select=count", { prefer: "count=exact" }),
-                restFetch("gallery_items?select=count", { prefer: "count=exact" }),
-                restFetch("videos?select=count", { prefer: "count=exact" }),
-                restFetch("error_logs?select=count&resolved=eq.false", { prefer: "count=exact" })
+                restFetch("blog_posts?select=id", {}),
+                restFetch("gallery_items?select=id", {}),
+                restFetch("videos?select=id", {}),
+                restFetch("error_logs?select=id&resolved=eq.false", {})
             ]);
 
             if (p.status === "fulfilled" && Array.isArray(p.value)) {
@@ -964,7 +1068,11 @@
             if (blogs.status === "fulfilled" && Array.isArray(blogs.value)) results.blogsCount = blogs.value.length;
             if (gal.status === "fulfilled" && Array.isArray(gal.value)) results.galleryCount = gal.value.length;
             if (v.status === "fulfilled" && Array.isArray(v.value)) results.videosCount = v.value.length;
-            if (b.status === "fulfilled" && Array.isArray(b.value)) results.bookingsCount = b.value.length;
+            if (b.status === "fulfilled" && Array.isArray(b.value)) {
+                results.totalBookingsCount = b.value.length;
+                results.bookingsCount = b.value.filter(item => item.status === "CONFIRMED" || item.status === "COMPLETED").length;
+                results.pendingCount = b.value.filter(item => item.status === "PENDING" || item.status === "PENDING_PAYMENT").length;
+            }
             if (c.status === "fulfilled" && Array.isArray(c.value)) results.customersCount = c.value.length;
             if (errs.status === "fulfilled" && Array.isArray(errs.value)) results.systemErrors = errs.value.length;
         } catch (e) {
@@ -978,12 +1086,59 @@
         return restFetch(`bookings?select=*,customers(*),services(*)&order=created_at.desc&limit=${limit}`);
     }
 
+    async function getAdminCustomerBookings(customerId) {
+        if (!customerId) return [];
+        return restFetch(`bookings?select=*,services(*)&customer_id=eq.${encodeURIComponent(customerId)}&order=created_at.desc`);
+    }
+
     async function getAdminCustomers(limit = 50) {
         return restFetch(`customers?select=*&order=created_at.desc&limit=${limit}`);
     }
 
     async function getAdminPayments(limit = 50) {
         return restFetch(`payments?select=*,bookings(*),customers(*)&order=created_at.desc&limit=${limit}`);
+    }
+
+    async function getAdminServices() {
+        return restFetch("services?select=*&order=sort_order.asc,created_at.asc");
+    }
+
+    async function getAdminAvailabilitySchedule() {
+        return restFetch("availability?select=*&order=day_of_week.asc,start_time.asc");
+    }
+
+    async function getAdminBlockedDates() {
+        return restFetch("blocked_dates?select=*&order=blocked_date.asc");
+    }
+
+    async function getAdminGalleryItems() {
+        const data = await restFetch("gallery_items?select=*&order=sort_order.asc,created_at.desc");
+        return Array.isArray(data) ? data.map(item => Object.assign({}, item, {
+            image_url: resolveGoogleDriveImageUrl(item.image_url) || item.image_url
+        })) : [];
+    }
+
+    async function getAdminAchievements() {
+        const data = await restFetch("achievements?select=*&order=sort_order.asc,created_at.desc");
+        return Array.isArray(data) ? data.map(item => Object.assign({}, item, {
+            image_url: item.image_url ? (resolveGoogleDriveImageUrl(item.image_url) || item.image_url) : null
+        })) : [];
+    }
+
+    async function getAdminVideos() {
+        return restFetch("videos?select=*&order=sort_order.asc,created_at.desc");
+    }
+
+    async function getAdminBlogPosts(limit = 100) {
+        const data = await restFetch(`blog_posts?select=*&order=created_at.desc&limit=${limit}`);
+        return Array.isArray(data) ? data.map(item => Object.assign({}, item, {
+            image_url: item.image_url ? (resolveGoogleDriveImageUrl(item.image_url) || item.image_url) : null
+        })) : [];
+    }
+
+    async function getAdminAnalyticsEvents(days = 30) {
+        const sinceIso = new Date(Date.now() - Number(days || 30) * 86400000).toISOString();
+        return restFetch(`analytics_events?select=*&timestamp=gte.${encodeURIComponent(sinceIso)}&order=timestamp.desc&limit=1000`);
     }
 
     async function getAdminNotifications(limit = 20) {
@@ -1233,18 +1388,32 @@
     }
 
     /**
-     * Site Content CMS: Update section JSON copy
+     * Site Content CMS: Update or Insert section JSON copy
      */
     async function adminSaveSiteContent(sectionKey, contentObj) {
         if (!sectionKey || !contentObj) throw new Error("Section key and content object required.");
-        const payload = {
-            content: contentObj,
-            updated_at: new Date().toISOString()
-        };
-        const res = await restFetch(`site_content?section_key=eq.${encodeURIComponent(sectionKey)}`, {
-            method: "PATCH",
-            body: payload
-        });
+        const nowIso = new Date().toISOString();
+        const existing = await restFetch(`site_content?select=id&section_key=eq.${encodeURIComponent(sectionKey)}&limit=1`).catch(() => []);
+        let res;
+        if (Array.isArray(existing) && existing.length > 0) {
+            res = await restFetch(`site_content?section_key=eq.${encodeURIComponent(sectionKey)}`, {
+                method: "PATCH",
+                body: {
+                    content: contentObj,
+                    updated_at: nowIso
+                }
+            });
+        } else {
+            res = await restFetch("site_content", {
+                method: "POST",
+                body: {
+                    section_key: sectionKey,
+                    content: contentObj,
+                    created_at: nowIso,
+                    updated_at: nowIso
+                }
+            });
+        }
         await adminLogActivity("UPDATE_SITE_CONTENT", "site_content", null, { section_key: sectionKey }).catch(() => {});
         return res;
     }
@@ -1473,12 +1642,48 @@
             updated_at: new Date().toISOString()
         };
 
-        const res = await restFetch(`site_settings?id=eq.${encodeURIComponent(settings.id || "bc4ae030-14ce-4b72-b637-e05e854e1974")}`, {
-            method: "PATCH",
-            body: payload
+        let targetId = settings.id;
+        if (!targetId) {
+            const existing = await restFetch("site_settings?select=id&limit=1").catch(() => []);
+            if (Array.isArray(existing) && existing.length > 0) {
+                targetId = existing[0].id;
+            }
+        }
+
+        let res;
+        if (targetId) {
+            res = await restFetch(`site_settings?id=eq.${encodeURIComponent(targetId)}`, {
+                method: "PATCH",
+                body: payload
+            });
+        } else {
+            res = await restFetch("site_settings", {
+                method: "POST",
+                body: payload
+            });
+        }
+        await adminLogActivity("UPDATE_SETTINGS", "site_settings", targetId || null, payload).catch(() => {});
+        return Array.isArray(res) && res.length > 0 ? res[0] : Object.assign({ id: targetId }, payload);
+    }
+
+    /**
+     * Data Retention: Run 30-day unused user data cleanup & fetch state
+     */
+    async function adminRunUnusedDataCleanup(retentionDays = 30) {
+        const res = await restFetch("rpc/cleanup_unused_user_data", {
+            method: "POST",
+            body: { p_retention_days: Number(retentionDays) || 30 }
         });
-        await adminLogActivity("UPDATE_SETTINGS", "site_settings", settings.id || null, payload).catch(() => {});
         return res;
+    }
+
+    async function getMaintenanceState() {
+        try {
+            const data = await restFetch("system_maintenance_state?select=*&task_name=eq.cleanup_unused_user_data&limit=1");
+            return Array.isArray(data) && data.length > 0 ? data[0] : null;
+        } catch (e) {
+            return null;
+        }
     }
 
     /**
@@ -1651,6 +1856,7 @@
         // Availability APIs
         getAvailabilitySchedule: getAvailabilitySchedule,
         getBlockedDates: getBlockedDates,
+        getBookedSlots: getBookedSlots,
         getAvailableSlots: getAvailableSlots,
         isDateAvailable: isDateAvailable,
         // Step 3 Booking & Payment APIs
@@ -1658,6 +1864,8 @@
         initiatePhonePePayment: initiatePhonePePayment,
         verifyPhonePePayment: verifyPhonePePayment,
         getConfirmedBooking: getConfirmedBooking,
+        submitContactInquiry: submitContactInquiry,
+        runAutonomousCleanupIfDue: runAutonomousCleanupIfDue,
         // Analytics & Logging
         trackAnalyticsEvent: trackAnalyticsEvent,
         logClientError: logClientError,
@@ -1671,8 +1879,17 @@
         // Admin Protected Data Queries
         getAdminDashboardSummary: getAdminDashboardSummary,
         getAdminBookings: getAdminBookings,
+        getAdminCustomerBookings: getAdminCustomerBookings,
         getAdminCustomers: getAdminCustomers,
         getAdminPayments: getAdminPayments,
+        getAdminServices: getAdminServices,
+        getAdminAvailabilitySchedule: getAdminAvailabilitySchedule,
+        getAdminBlockedDates: getAdminBlockedDates,
+        getAdminGalleryItems: getAdminGalleryItems,
+        getAdminAchievements: getAdminAchievements,
+        getAdminVideos: getAdminVideos,
+        getAdminBlogPosts: getAdminBlogPosts,
+        getAdminAnalyticsEvents: getAdminAnalyticsEvents,
         getAdminNotifications: getAdminNotifications,
         getAdminActivityLogs: getAdminActivityLogs,
         getAdminErrorLogs: getAdminErrorLogs,
@@ -1697,6 +1914,8 @@
         adminSaveBlogPost: adminSaveBlogPost,
         adminDeleteBlogPost: adminDeleteBlogPost,
         adminSaveSiteSettings: adminSaveSiteSettings,
+        adminRunUnusedDataCleanup: adminRunUnusedDataCleanup,
+        getMaintenanceState: getMaintenanceState,
         adminMarkNotificationRead: adminMarkNotificationRead,
         adminMarkAllNotificationsRead: adminMarkAllNotificationsRead,
         adminResolveErrorLog: adminResolveErrorLog,
