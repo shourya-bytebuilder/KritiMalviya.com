@@ -101,8 +101,8 @@ AS $$
     FROM public.bookings b
     WHERE b.date = p_date
       AND (
-          b.status IN ('CONFIRMED', 'PENDING')
-          OR (b.status = 'PENDING_PAYMENT' AND (b.hold_expires_at IS NULL OR b.hold_expires_at > now()))
+          b.status::text IN ('CONFIRMED', 'PENDING')
+          OR (b.status::text = 'PENDING_PAYMENT' AND (b.hold_expires_at IS NULL OR b.hold_expires_at > now()))
       );
 $$;
 
@@ -287,8 +287,8 @@ BEGIN
     SELECT COALESCE(array_agg(b.id), ARRAY[]::UUID[])
     INTO v_stale_booking_ids
     FROM public.bookings b
-    WHERE b.status IN ('PENDING_PAYMENT', 'PENDING', 'CANCELLED')
-      AND COALESCE(b.payment_status, 'PENDING') != 'PAID'
+    WHERE b.status::text IN ('PENDING_PAYMENT', 'PENDING', 'CANCELLED')
+      AND COALESCE(b.payment_status::text, 'PENDING') != 'PAID'
       AND COALESCE(b.updated_at, b.created_at) < v_cutoff;
 
     -- 1) Delete stale unpaid payments first to respect foreign keys
@@ -296,12 +296,12 @@ BEGIN
     WHERE (
         p.booking_id = ANY(v_stale_booking_ids)
         OR (
-            p.status IN ('PENDING', 'FAILED', 'CANCELLED')
+            p.status::text IN ('PENDING', 'FAILED', 'CANCELLED')
             AND COALESCE(p.updated_at, p.created_at) < v_cutoff
             AND NOT EXISTS (
                 SELECT 1 FROM public.bookings b
                 WHERE b.id = p.booking_id
-                  AND (b.status IN ('CONFIRMED', 'COMPLETED') OR b.payment_status = 'PAID')
+                  AND (b.status::text IN ('CONFIRMED', 'COMPLETED') OR b.payment_status::text = 'PAID')
             )
         )
     );

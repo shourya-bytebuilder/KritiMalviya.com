@@ -3,9 +3,30 @@
 -- Adv. Kriti Malviya Chambers (Kritimalviya.com)
 -- =============================================================================
 
--- 1. Ensure required extensions exist
+-- 1. Ensure required extensions and enum values exist
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'booking_status') THEN
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'PENDING_PAYMENT'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'PENDING'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'CONFIRMED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'RESCHEDULED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'COMPLETED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'CANCELLED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'payment_status') THEN
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'PENDING'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'PROCESSING'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'PAID'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'FAILED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'CANCELLED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'REFUNDED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'VERIFICATION_PENDING'; EXCEPTION WHEN OTHERS THEN NULL; END;
+    END IF;
+END $$;
 
 -- 2. Schema Adjustments for bookings table
 DO $$
@@ -528,16 +549,16 @@ BEGIN
         );
 
     ELSIF p_status IN ('FAILED', 'CANCELLED') THEN
-        -- Mark payment failed/cancelled
+        -- Mark payment failed/cancelled (use literal CASE so both TEXT and ENUM columns succeed)
         UPDATE public.payments
-        SET status = p_status,
+        SET status = CASE WHEN p_status = 'FAILED' THEN 'FAILED' ELSE 'CANCELLED' END,
             gateway_response = COALESCE(p_gateway_response, gateway_response),
             updated_at = now()
         WHERE id = v_payment.id;
 
         -- Mark booking payment state (slot hold is automatically freed after expiry or failure)
         UPDATE public.bookings
-        SET payment_status = p_status,
+        SET payment_status = CASE WHEN p_status = 'FAILED' THEN 'FAILED' ELSE 'CANCELLED' END,
             updated_at = now()
         WHERE id = v_booking.id;
 

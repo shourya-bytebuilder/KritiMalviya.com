@@ -109,7 +109,7 @@ assert(sql.includes("FUNCTION public.run_autonomous_cleanup_if_due("), "SQL defi
 assert(sql.includes("pg_try_advisory_xact_lock"), "Autonomous cleanup wrapper uses non-blocking advisory lock");
 assert(sql.includes("cron.schedule") && sql.includes("km-cleanup-unused-user-data-daily"), "Migration schedules daily pg_cron job when available");
 assert(sql.includes("NOT EXISTS (SELECT 1 FROM public.bookings b WHERE b.customer_id = c.id)"), "Cleanup only deletes inactive customers with zero remaining bookings");
-assert(sql.includes("status IN ('PENDING_PAYMENT', 'PENDING', 'CANCELLED')") && sql.includes("payment_status, 'PENDING') != 'PAID'"), "Cleanup strictly preserves CONFIRMED, COMPLETED, and PAID records");
+assert(sql.includes("status::text IN ('PENDING_PAYMENT', 'PENDING', 'CANCELLED')") && sql.includes("payment_status::text, 'PENDING') != 'PAID'"), "Cleanup strictly preserves CONFIRMED, COMPLETED, and PAID records");
 assert(sql.includes("FUNCTION public.get_booked_slots("), "SQL defines privacy-safe get_booked_slots() RPC");
 assert(sql.includes("FUNCTION public.submit_contact_inquiry("), "SQL defines submit_contact_inquiry() RPC with admin notification");
 assert(sql.includes("trg_bookings_notify_admins"), "SQL defines trigger to notify Admins on new bookings");

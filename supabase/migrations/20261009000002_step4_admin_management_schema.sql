@@ -93,12 +93,18 @@ BEGIN
     END IF;
 
     -- Enforce legal state transitions
-    IF v_booking.status = 'COMPLETED' AND p_new_status = 'PENDING' THEN
+    IF v_booking.status::text = 'COMPLETED' AND p_new_status = 'PENDING' THEN
         RAISE EXCEPTION 'INVALID_TRANSITION: A completed consultation cannot be reverted to pending.';
     END IF;
 
     UPDATE public.bookings
-    SET status = p_new_status,
+    SET status = CASE p_new_status
+            WHEN 'PENDING_PAYMENT' THEN 'PENDING_PAYMENT'
+            WHEN 'PENDING' THEN 'PENDING'
+            WHEN 'CONFIRMED' THEN 'CONFIRMED'
+            WHEN 'COMPLETED' THEN 'COMPLETED'
+            WHEN 'CANCELLED' THEN 'CANCELLED'
+        END,
         confirmed_at = CASE WHEN p_new_status = 'CONFIRMED' AND confirmed_at IS NULL THEN now() ELSE confirmed_at END,
         completed_at = CASE WHEN p_new_status = 'COMPLETED' THEN now() ELSE completed_at END,
         cancelled_at = CASE WHEN p_new_status = 'CANCELLED' THEN now() ELSE cancelled_at END,

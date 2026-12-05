@@ -8,9 +8,30 @@
 -- Adv. Kriti Malviya Chambers (Kritimalviya.com)
 -- =============================================================================
 
--- 1. Ensure required extensions exist
+-- 1. Ensure required extensions and enum values exist
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'booking_status') THEN
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'PENDING_PAYMENT'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'PENDING'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'CONFIRMED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'RESCHEDULED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'COMPLETED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.booking_status ADD VALUE IF NOT EXISTS 'CANCELLED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'payment_status') THEN
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'PENDING'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'PROCESSING'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'PAID'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'FAILED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'CANCELLED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'REFUNDED'; EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN ALTER TYPE public.payment_status ADD VALUE IF NOT EXISTS 'VERIFICATION_PENDING'; EXCEPTION WHEN OTHERS THEN NULL; END;
+    END IF;
+END $$;
 
 -- 2. Schema Adjustments for bookings table
 DO $$
@@ -533,16 +554,16 @@ BEGIN
         );
 
     ELSIF p_status IN ('FAILED', 'CANCELLED') THEN
-        -- Mark payment failed/cancelled
+        -- Mark payment failed/cancelled (use literal CASE so both TEXT and ENUM columns succeed)
         UPDATE public.payments
-        SET status = p_status,
+        SET status = CASE WHEN p_status = 'FAILED' THEN 'FAILED' ELSE 'CANCELLED' END,
             gateway_response = COALESCE(p_gateway_response, gateway_response),
             updated_at = now()
         WHERE id = v_payment.id;
 
         -- Mark booking payment state (slot hold is automatically freed after expiry or failure)
         UPDATE public.bookings
-        SET payment_status = p_status,
+        SET payment_status = CASE WHEN p_status = 'FAILED' THEN 'FAILED' ELSE 'CANCELLED' END,
             updated_at = now()
         WHERE id = v_booking.id;
 
@@ -733,12 +754,18 @@ BEGIN
     END IF;
 
     -- Enforce legal state transitions
-    IF v_booking.status = 'COMPLETED' AND p_new_status = 'PENDING' THEN
+    IF v_booking.status::text = 'COMPLETED' AND p_new_status = 'PENDING' THEN
         RAISE EXCEPTION 'INVALID_TRANSITION: A completed consultation cannot be reverted to pending.';
     END IF;
 
     UPDATE public.bookings
-    SET status = p_new_status,
+    SET status = CASE p_new_status
+            WHEN 'PENDING_PAYMENT' THEN 'PENDING_PAYMENT'
+            WHEN 'PENDING' THEN 'PENDING'
+            WHEN 'CONFIRMED' THEN 'CONFIRMED'
+            WHEN 'COMPLETED' THEN 'COMPLETED'
+            WHEN 'CANCELLED' THEN 'CANCELLED'
+        END,
         confirmed_at = CASE WHEN p_new_status = 'CONFIRMED' AND confirmed_at IS NULL THEN now() ELSE confirmed_at END,
         completed_at = CASE WHEN p_new_status = 'COMPLETED' THEN now() ELSE completed_at END,
         cancelled_at = CASE WHEN p_new_status = 'CANCELLED' THEN now() ELSE cancelled_at END,
@@ -1210,8 +1237,8 @@ AS $$
     FROM public.bookings b
     WHERE b.date = p_date
       AND (
-          b.status IN ('CONFIRMED', 'PENDING')
-          OR (b.status = 'PENDING_PAYMENT' AND (b.hold_expires_at IS NULL OR b.hold_expires_at > now()))
+          b.status::text IN ('CONFIRMED', 'PENDING')
+          OR (b.status::text = 'PENDING_PAYMENT' AND (b.hold_expires_at IS NULL OR b.hold_expires_at > now()))
       );
 $$;
 
@@ -1396,8 +1423,8 @@ BEGIN
     SELECT COALESCE(array_agg(b.id), ARRAY[]::UUID[])
     INTO v_stale_booking_ids
     FROM public.bookings b
-    WHERE b.status IN ('PENDING_PAYMENT', 'PENDING', 'CANCELLED')
-      AND COALESCE(b.payment_status, 'PENDING') != 'PAID'
+    WHERE b.status::text IN ('PENDING_PAYMENT', 'PENDING', 'CANCELLED')
+      AND COALESCE(b.payment_status::text, 'PENDING') != 'PAID'
       AND COALESCE(b.updated_at, b.created_at) < v_cutoff;
 
     -- 1) Delete stale unpaid payments first to respect foreign keys
@@ -1405,12 +1432,12 @@ BEGIN
     WHERE (
         p.booking_id = ANY(v_stale_booking_ids)
         OR (
-            p.status IN ('PENDING', 'FAILED', 'CANCELLED')
+            p.status::text IN ('PENDING', 'FAILED', 'CANCELLED')
             AND COALESCE(p.updated_at, p.created_at) < v_cutoff
             AND NOT EXISTS (
                 SELECT 1 FROM public.bookings b
                 WHERE b.id = p.booking_id
-                  AND (b.status IN ('CONFIRMED', 'COMPLETED') OR b.payment_status = 'PAID')
+                  AND (b.status::text IN ('CONFIRMED', 'COMPLETED') OR b.payment_status::text = 'PAID')
             )
         )
     );
